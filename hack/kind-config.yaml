@@ -19,6 +19,10 @@ nodes:
     - containerPort: 443
       hostPort: 8443
       protocol: TCP
+    - containerPort: 6443
+      hostPort: 16443
+      protocol: TCP
+      listenAddress: "0.0.0.0"
   
   # Worker nodes for testing
   - role: worker
