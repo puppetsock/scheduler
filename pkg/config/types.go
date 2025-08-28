@@ -75,6 +75,10 @@ func DefaultSchedulerPluginArgs() *SchedulerPluginArgs {
 // DefaultCPUOvercommitFilterArgs returns the default configuration for CPU filter
 func DefaultCPUOvercommitFilterArgs() *CPUOvercommitFilterArgs {
 	return &CPUOvercommitFilterArgs{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: "kubescheduler.config.k8s.io/v1beta3",
+			Kind:       "CPUOvercommitFilterArgs",
+		},
 		MaxOversubscriptionRatio: 3.0,
 		EnableNUMA:               false,
 		NUMALabelKey:             "",
@@ -84,6 +88,10 @@ func DefaultCPUOvercommitFilterArgs() *CPUOvercommitFilterArgs {
 // DefaultNodeAgeScorerArgs returns the default configuration for node age scorer
 func DefaultNodeAgeScorerArgs() *NodeAgeScorerArgs {
 	return &NodeAgeScorerArgs{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: "kubescheduler.config.k8s.io/v1beta3",
+			Kind:       "NodeAgeScorerArgs",
+		},
 		AgeScoringStrategy: "creationTimestamp",
 		AgeAnnotationKey:   "",
 	}

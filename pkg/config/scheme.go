@@ -3,6 +3,7 @@ package config
 import (
 "k8s.io/apimachinery/pkg/runtime"
 "k8s.io/apimachinery/pkg/runtime/schema"
+metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 var (
@@ -17,12 +18,15 @@ AddToScheme = SchemeBuilder.AddToScheme
 )
 
 func addKnownTypes(scheme *runtime.Scheme) error {
-scheme.AddKnownTypes(SchemeGroupVersion,
-&SchedulerPluginArgs{},
-&CPUOvercommitFilterArgs{},
-&NodeAgeScorerArgs{},
-)
-return nil
+	scheme.AddKnownTypes(SchemeGroupVersion,
+		&SchedulerPluginArgs{},
+		&CPUOvercommitFilterArgs{},
+		&NodeAgeScorerArgs{},
+	)
+	
+	// Add metav1.AddToGroupVersion to properly register the types
+	metav1.AddToGroupVersion(scheme, SchemeGroupVersion)
+	return nil
 }
 
 func init() {

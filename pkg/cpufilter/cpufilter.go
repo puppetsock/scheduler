@@ -31,9 +31,18 @@ func (f *CPUOvercommitFilter) Name() string {
 
 // New initializes a new plugin and returns it.
 func New(args runtime.Object, h framework.Handle) (framework.Plugin, error) {
-	filterArgs, ok := args.(*config.CPUOvercommitFilterArgs)
-	if !ok {
-		return nil, fmt.Errorf("want args to be of type CPUOvercommitFilterArgs, got %T", args)
+	var filterArgs *config.CPUOvercommitFilterArgs
+	
+	if args == nil {
+		klog.V(2).InfoS("CPUOvercommitFilter received nil args, using defaults")
+		filterArgs = config.DefaultCPUOvercommitFilterArgs()
+	} else {
+		var ok bool
+		filterArgs, ok = args.(*config.CPUOvercommitFilterArgs)
+		if !ok {
+			klog.ErrorS(nil, "CPUOvercommitFilter received unexpected args type, using defaults", "receivedType", fmt.Sprintf("%T", args))
+			filterArgs = config.DefaultCPUOvercommitFilterArgs()
+		}
 	}
 
 	// Validate configuration
@@ -41,7 +50,7 @@ func New(args runtime.Object, h framework.Handle) (framework.Plugin, error) {
 		return nil, fmt.Errorf("maxOversubscriptionRatio must be >= 1.0, got %f", filterArgs.MaxOversubscriptionRatio)
 	}
 
-	klog.V(2).InfoS("Creating CPUOvercommitFilter plugin", 
+	klog.V(2).InfoS("Creating CPUOvercommitFilter plugin",
 		"maxOversubscriptionRatio", filterArgs.MaxOversubscriptionRatio,
 		"enableNUMA", filterArgs.EnableNUMA)
 

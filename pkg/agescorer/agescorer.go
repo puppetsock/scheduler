@@ -32,28 +32,37 @@ return Name
 
 // New initializes a new plugin and returns it.
 func New(args runtime.Object, h framework.Handle) (framework.Plugin, error) {
-scorerArgs, ok := args.(*config.NodeAgeScorerArgs)
-if !ok {
-return nil, fmt.Errorf("want args to be of type NodeAgeScorerArgs, got %T", args)
-}
+	var scorerArgs *config.NodeAgeScorerArgs
+	
+	if args == nil {
+		klog.V(2).InfoS("NodeAgeScorer received nil args, using defaults")
+		scorerArgs = config.DefaultNodeAgeScorerArgs()
+	} else {
+		var ok bool
+		scorerArgs, ok = args.(*config.NodeAgeScorerArgs)
+		if !ok {
+			klog.ErrorS(nil, "NodeAgeScorer received unexpected args type, using defaults", "receivedType", fmt.Sprintf("%T", args))
+			scorerArgs = config.DefaultNodeAgeScorerArgs()
+		}
+	}
 
-// Validate configuration
-if scorerArgs.AgeScoringStrategy != "creationTimestamp" && scorerArgs.AgeScoringStrategy != "annotation" {
-return nil, fmt.Errorf("ageScoringStrategy must be 'creationTimestamp' or 'annotation', got %s", scorerArgs.AgeScoringStrategy)
-}
+	// Validate configuration
+	if scorerArgs.AgeScoringStrategy != "creationTimestamp" && scorerArgs.AgeScoringStrategy != "annotation" {
+		return nil, fmt.Errorf("ageScoringStrategy must be 'creationTimestamp' or 'annotation', got %s", scorerArgs.AgeScoringStrategy)
+	}
 
-if scorerArgs.AgeScoringStrategy == "annotation" && scorerArgs.AgeAnnotationKey == "" {
-return nil, fmt.Errorf("ageAnnotationKey must be specified when ageScoringStrategy is 'annotation'")
-}
+	if scorerArgs.AgeScoringStrategy == "annotation" && scorerArgs.AgeAnnotationKey == "" {
+		return nil, fmt.Errorf("ageAnnotationKey must be specified when ageScoringStrategy is 'annotation'")
+	}
 
-klog.V(2).InfoS("Creating NodeAgeScorer plugin", 
-"ageScoringStrategy", scorerArgs.AgeScoringStrategy,
-"ageAnnotationKey", scorerArgs.AgeAnnotationKey)
+	klog.V(2).InfoS("Creating NodeAgeScorer plugin",
+		"ageScoringStrategy", scorerArgs.AgeScoringStrategy,
+		"ageAnnotationKey", scorerArgs.AgeAnnotationKey)
 
-return &NodeAgeScorer{
-handle: h,
-args:   scorerArgs,
-}, nil
+	return &NodeAgeScorer{
+		handle: h,
+		args:   scorerArgs,
+	}, nil
 }
 
 // nodeAgeInfo holds age information for nodes
