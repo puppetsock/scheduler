@@ -1,0 +1,40 @@
+# Kind cluster configuration for testing the custom scheduler
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: scheduler-test
+nodes:
+  # Control plane node
+  - role: control-plane
+    image: kindest/node:v1.30.0
+    kubeadmConfigPatches:
+    - |
+      kind: InitConfiguration
+      nodeRegistration:
+        kubeletExtraArgs:
+          node-labels: "ingress-ready=true"
+    extraPortMappings:
+    - containerPort: 80
+      hostPort: 8080
+      protocol: TCP
+    - containerPort: 443
+      hostPort: 8443
+      protocol: TCP
+  
+  # Worker nodes for testing
+  - role: worker
+    image: kindest/node:v1.30.0
+    labels:
+      test-node: "worker-1"
+  
+  - role: worker
+    image: kindest/node:v1.30.0
+    labels:
+      test-node: "worker-2"
+
+# Configure networking
+networking:
+  # Disable default CNI to use our own
+  disableDefaultCNI: false
+  # Configure pod and service subnets
+  podSubnet: "10.244.0.0/16"
+  serviceSubnet: "10.96.0.0/12"

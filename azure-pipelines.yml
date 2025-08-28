@@ -1,0 +1,424 @@
+# Azure DevOps Pipeline for Kubernetes Custom Scheduler
+# Builds, tests, and deploys the custom scheduler with CPU overcommit and node age plugins
+
+trigger:
+  branches:
+    include:
+    - main
+    - develop
+  paths:
+    exclude:
+    - README.md
+    - docs/*
+    - '*.md'
+
+pr:
+  branches:
+    include:
+    - main
+  paths:
+    exclude:
+    - README.md
+    - docs/*
+    - '*.md'
+
+variables:
+  # Build variables
+  GOVERSION: '1.22'
+  GOCACHE: '$(Pipeline.Workspace)/.cache/go-build'
+  GOMODCACHE: '$(Pipeline.Workspace)/.cache/go-mod'
+  
+  # Image variables
+  IMAGE_NAME: 'custom-scheduler'
+  # Use git-based versioning for consistency with Makefile
+  IMAGE_TAG: '$(Build.SourceVersion)'
+  REGISTRY_NAME: 'customscheduler.azurecr.io'
+  
+  # Test variables
+  GO_TEST_ARGS: '-v -race -coverprofile=coverage.out -covermode=atomic'
+  
+  # Security scanning
+  ENABLE_SECURITY_SCAN: true
+
+stages:
+- stage: Build
+  displayName: 'Build and Test'
+  jobs:
+  - job: BuildAndTest
+    displayName: 'Build and Test'
+    pool:
+      vmImage: 'ubuntu-latest'
+    
+    steps:
+    # Setup Go
+    - task: GoTool@0
+      displayName: 'Set up Go $(GOVERSION)'
+      inputs:
+        version: '$(GOVERSION)'
+
+    # Cache Go modules
+    - task: Cache@2
+      displayName: 'Cache Go modules'
+      inputs:
+        key: 'go-mod | "$(Agent.OS)" | go.sum'
+        restoreKeys: |
+          go-mod | "$(Agent.OS)"
+          go-mod
+        path: '$(GOMODCACHE)'
+
+    # Cache Go build
+    - task: Cache@2
+      displayName: 'Cache Go build'
+      inputs:
+        key: 'go-build | "$(Agent.OS)" | **/*.go, go.mod, go.sum'
+        restoreKeys: |
+          go-build | "$(Agent.OS)"
+          go-build
+        path: '$(GOCACHE)'
+
+    # Download dependencies
+    - script: |
+        export GOCACHE='$(GOCACHE)'
+        export GOMODCACHE='$(GOMODCACHE)'
+        go mod download
+        go mod verify
+      displayName: 'Download and verify Go dependencies'
+
+    # Run code formatting check using Makefile
+    - script: |
+        export GOCACHE='$(GOCACHE)'
+        export GOMODCACHE='$(GOMODCACHE)'
+        make fmt
+        
+        # Check if code is formatted
+        UNFORMATTED=$(gofmt -l .)
+        if [ -n "$UNFORMATTED" ]; then
+          echo "The following files need to be formatted:"
+          echo "$UNFORMATTED"
+          exit 1
+        fi
+      displayName: 'Check code formatting'
+
+    # Run go vet
+    - script: |
+        export GOCACHE='$(GOCACHE)'
+        export GOMODCACHE='$(GOMODCACHE)'
+        make vet
+      displayName: 'Run go vet'
+
+    # Run linting using Makefile
+    - script: |
+        export GOCACHE='$(GOCACHE)'
+        export GOMODCACHE='$(GOMODCACHE)'
+        make lint
+      displayName: 'Run linting'
+
+    # Generate test XML for better reporting
+    - script: |
+        go install github.com/jstemmer/go-junit-report/v2@latest
+      displayName: 'Install go-junit-report'
+
+    # Run unit tests using Makefile approach
+    - script: |
+        export GOCACHE='$(GOCACHE)'
+        export GOMODCACHE='$(GOMODCACHE)'
+        
+        # Run tests with coverage and generate XML report
+        make test 2>&1 | tee test.out
+        cat test.out | go-junit-report -set-exit-code > test-results.xml
+        
+        # Install gocov and gocov-xml for Cobertura format
+        go install github.com/axw/gocov/gocov@latest
+        go install github.com/AlekSi/gocov-xml@latest
+        
+        # Convert coverage to Cobertura XML format
+        gocov convert coverage.out | gocov-xml > coverage.xml
+        
+        # Generate coverage HTML report
+        go tool cover -html=coverage.out -o coverage.html
+        
+        # Generate coverage summary
+        go tool cover -func=coverage.out | tail -1 | awk '{print "Total coverage: " $3}'
+      displayName: 'Run unit tests'
+
+    # Publish test results
+    - task: PublishTestResults@2
+      displayName: 'Publish test results'
+      condition: succeededOrFailed()
+      inputs:
+        testResultsFormat: 'JUnit'
+        testResultsFiles: 'test-results.xml'
+        failTaskOnFailedTests: true
+        testRunTitle: 'Go Unit Tests'
+
+    # Publish coverage results
+    - task: PublishCodeCoverageResults@1
+      displayName: 'Publish coverage results'
+      condition: succeededOrFailed()
+      inputs:
+        codeCoverageTool: 'Cobertura'
+        summaryFileLocation: 'coverage.xml'
+        reportDirectory: '.'
+
+    # Build binary using Makefile
+    - script: |
+        export GOCACHE='$(GOCACHE)'
+        export GOMODCACHE='$(GOMODCACHE)'
+        make build
+      displayName: 'Build scheduler binary'
+
+    # Build Docker image
+    - script: |
+        # Build image with proper tags
+        docker build -t $(IMAGE_NAME):$(IMAGE_TAG) -t $(IMAGE_NAME):latest .
+        
+        # Show image information
+        docker images | grep $(IMAGE_NAME)
+      displayName: 'Build Docker image'
+
+    # Security scan of Docker image (if enabled)
+    - script: |
+        if [ "$(ENABLE_SECURITY_SCAN)" = "true" ]; then
+          echo "Running container security scan..."
+          # Install Trivy
+          sudo apt-get update
+          sudo apt-get install wget apt-transport-https gnupg lsb-release
+          wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | sudo apt-key add -
+          echo "deb https://aquasecurity.github.io/trivy-repo/deb $(lsb_release -sc) main" | sudo tee -a /etc/apt/sources.list.d/trivy.list
+          sudo apt-get update
+          sudo apt-get install trivy
+          
+          # Run security scan
+          trivy image --format table --exit-code 1 --severity HIGH,CRITICAL $(IMAGE_NAME):$(IMAGE_TAG) || true
+        else
+          echo "Security scanning disabled"
+        fi
+      displayName: 'Security scan Docker image'
+      condition: eq(variables['ENABLE_SECURITY_SCAN'], 'true')
+
+    # Save Docker image as artifact
+    - script: |
+        docker save $(IMAGE_NAME):$(IMAGE_TAG) | gzip > $(IMAGE_NAME)-$(IMAGE_TAG).tar.gz
+        ls -lh $(IMAGE_NAME)-$(IMAGE_TAG).tar.gz
+      displayName: 'Save Docker image'
+
+    # Publish build artifacts
+    - task: PublishPipelineArtifact@0
+      displayName: 'Publish Docker image artifact'
+      inputs:
+        targetPath: '$(IMAGE_NAME)-$(IMAGE_TAG).tar.gz'
+        artifactName: 'docker-image'
+
+    # Publish binary artifact
+    - task: PublishPipelineArtifact@0
+      displayName: 'Publish binary artifact'
+      inputs:
+        targetPath: 'scheduler'
+        artifactName: 'scheduler-binary'
+
+    # Publish manifests
+    - task: PublishPipelineArtifact@0
+      displayName: 'Publish Kubernetes manifests'
+      inputs:
+        targetPath: 'manifests'
+        artifactName: 'k8s-manifests'
+
+- stage: IntegrationTest
+  displayName: 'Integration Tests'
+  dependsOn: Build
+  condition: succeeded()
+  jobs:
+  - job: KindTest
+    displayName: 'Kind Integration Tests'
+    pool:
+      vmImage: 'ubuntu-latest'
+    
+    steps:
+    # Download build artifacts
+    - task: DownloadPipelineArtifact@2
+      displayName: 'Download Docker image'
+      inputs:
+        buildType: 'current'
+        artifactName: 'docker-image'
+        targetPath: '$(Pipeline.Workspace)/artifacts'
+
+    # Load Docker image
+    - script: |
+        gunzip -c $(Pipeline.Workspace)/artifacts/$(IMAGE_NAME)-$(IMAGE_TAG).tar.gz | docker load
+        docker tag $(IMAGE_NAME):$(IMAGE_TAG) $(IMAGE_NAME):latest
+        docker images | grep $(IMAGE_NAME)
+      displayName: 'Load Docker image'
+
+    # Install Kind and kubectl
+    - script: |
+        # Install Kind
+        curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.22.0/kind-linux-amd64
+        chmod +x ./kind
+        sudo mv ./kind /usr/local/bin/kind
+        
+        # Install kubectl
+        curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+        chmod +x kubectl
+        sudo mv kubectl /usr/local/bin/kubectl
+        
+        # Verify installations
+        kind version
+        kubectl version --client
+      displayName: 'Install Kind and kubectl'
+
+    # Create Kind cluster
+    - script: |
+        # Create cluster with custom config
+        kind create cluster --config hack/kind-config.yaml --wait 300s
+        
+        # Load custom scheduler image into Kind
+        kind load docker-image $(IMAGE_NAME):latest
+        
+        # Verify cluster is ready
+        kubectl cluster-info
+        kubectl get nodes -o wide
+        kubectl get pods -A
+      displayName: 'Create Kind cluster'
+
+    # Run integration tests
+    - script: |
+        # Make integration test script executable
+        chmod +x hack/run-integration-tests.sh
+        
+        # Deploy custom scheduler
+        kubectl apply -f manifests/scheduler-config.yaml
+        kubectl apply -f manifests/scheduler-deployment.yaml
+        
+        # Wait for scheduler to be ready
+        kubectl wait --for=condition=available --timeout=300s deployment/custom-scheduler -n kube-system
+        
+        # Show scheduler status for debugging
+        kubectl get deployment custom-scheduler -n kube-system -o wide
+        kubectl get pods -l app=custom-scheduler -n kube-system -o wide
+        
+        # Run integration tests
+        ./hack/run-integration-tests.sh
+      displayName: 'Run integration tests'
+
+    # Collect logs for debugging
+    - script: |
+        echo "=== Scheduler Logs ==="
+        kubectl logs -l app=custom-scheduler -n kube-system --tail=100 || true
+        
+        echo "=== Scheduler Events ==="
+        kubectl get events -n kube-system --sort-by='.lastTimestamp' | grep custom-scheduler || true
+        
+        echo "=== Node Information ==="
+        kubectl get nodes -o wide
+        
+        echo "=== Test Pod Events ==="
+        kubectl get events --sort-by='.lastTimestamp' | tail -20 || true
+      displayName: 'Collect logs for debugging'
+      condition: always()
+
+    # Cleanup
+    - script: |
+        kind delete cluster || true
+      displayName: 'Cleanup Kind cluster'
+      condition: always()
+
+- stage: Deploy
+  displayName: 'Deploy'
+  dependsOn: 
+  - Build
+  - IntegrationTest
+  condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+  jobs:
+  - deployment: PublishImage
+    displayName: 'Publish Docker Image'
+    environment: 'production'
+    pool:
+      vmImage: 'ubuntu-latest'
+    
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          # Download build artifacts
+          - task: DownloadPipelineArtifact@2
+            displayName: 'Download Docker image'
+            inputs:
+              buildType: 'current'
+              artifactName: 'docker-image'
+              targetPath: '$(Pipeline.Workspace)/artifacts'
+
+          # Load and tag image
+          - script: |
+              gunzip -c $(Pipeline.Workspace)/artifacts/$(IMAGE_NAME)-$(IMAGE_TAG).tar.gz | docker load
+              docker tag $(IMAGE_NAME):$(IMAGE_TAG) $(REGISTRY_NAME)/$(IMAGE_NAME):$(IMAGE_TAG)
+              docker tag $(IMAGE_NAME):$(IMAGE_TAG) $(REGISTRY_NAME)/$(IMAGE_NAME):latest
+              
+              # Also tag with short commit hash for easier reference
+              SHORT_COMMIT=$(echo $(Build.SourceVersion) | cut -c1-8)
+              docker tag $(IMAGE_NAME):$(IMAGE_TAG) $(REGISTRY_NAME)/$(IMAGE_NAME):$SHORT_COMMIT
+            displayName: 'Load and tag Docker image'
+
+          # Login to registry (requires service connection setup)
+          - task: Docker@2
+            displayName: 'Login to Azure Container Registry'
+            inputs:
+              command: 'login'
+              containerRegistry: 'CustomSchedulerRegistry'
+
+          # Push image with multiple tags
+          - script: |
+              docker push $(REGISTRY_NAME)/$(IMAGE_NAME):$(IMAGE_TAG)
+              docker push $(REGISTRY_NAME)/$(IMAGE_NAME):latest
+              
+              SHORT_COMMIT=$(echo $(Build.SourceVersion) | cut -c1-8)
+              docker push $(REGISTRY_NAME)/$(IMAGE_NAME):$SHORT_COMMIT
+              
+              echo "Published images:"
+              echo "- $(REGISTRY_NAME)/$(IMAGE_NAME):$(IMAGE_TAG)"
+              echo "- $(REGISTRY_NAME)/$(IMAGE_NAME):latest"
+              echo "- $(REGISTRY_NAME)/$(IMAGE_NAME):$SHORT_COMMIT"
+            displayName: 'Push Docker images'
+
+          # Create GitHub release (if using GitHub and on tag)
+          - task: GitHubRelease@1
+            displayName: 'Create GitHub release'
+            condition: and(succeeded(), startsWith(variables['Build.SourceBranch'], 'refs/tags/'))
+            inputs:
+              gitHubConnection: 'GitHub'
+              repositoryName: 'puppetsock/scheduler'
+              action: 'create'
+              target: '$(Build.SourceVersion)'
+              tagSource: 'gitTag'
+              title: 'Custom Kubernetes Scheduler $(Build.BuildNumber)'
+              releaseNotesSource: 'inline'
+              releaseNotesInline: |
+                ## Custom Kubernetes Scheduler $(Build.BuildNumber)
+                
+                ### Features
+                - **CPUOvercommitFilter**: Configurable pod-per-core limits to prevent node overcommitment
+                - **NodeAgeScorer**: Bias scheduling toward newer nodes using creation time or annotations
+                - **NUMA-aware foundation**: Ready for future NUMA topology scheduling
+                
+                ### Docker Images
+                ```bash
+                # Full commit hash
+                docker pull $(REGISTRY_NAME)/$(IMAGE_NAME):$(Build.SourceVersion)
+                
+                # Short commit hash
+                docker pull $(REGISTRY_NAME)/$(IMAGE_NAME):$(echo $(Build.SourceVersion) | cut -c1-8)
+                
+                # Latest (main branch)
+                docker pull $(REGISTRY_NAME)/$(IMAGE_NAME):latest
+                ```
+                
+                ### Installation
+                1. Download the Kubernetes manifests from the artifacts
+                2. Update the image reference in `manifests/scheduler-deployment.yaml`
+                3. Apply the configuration: `kubectl apply -f manifests/`
+                
+                ### Documentation
+                - [Deployment Guide](README.md#deployment)
+                - [Plugin Configuration](README.md#configuration)
+                - [Integration Testing](README.md#testing)
+              assets: |
+                $(Pipeline.Workspace)/artifacts/$(IMAGE_NAME)-$(IMAGE_TAG).tar.gz
